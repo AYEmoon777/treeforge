@@ -9,6 +9,16 @@ import { RomSelectorView } from './components/RomSelectorView.tsx';
 import { KernelUpgradeView } from './components/KernelUpgradeView.tsx';
 import { TreePreviewView } from './components/TreePreviewView.tsx';
 import { ExportSyncView } from './components/ExportSyncView.tsx';
+import { UpdateModal } from './components/UpdateModal.tsx';
+import {
+  APP_VERSION,
+  compareVersions,
+  fetchLatestRelease,
+  loadUpdateSettings,
+  saveUpdateSettings,
+  type ReleaseInfo,
+  type UpdateSettings,
+} from './lib/appVersion.ts';
 import type {
   AndroidVersionSpec,
   CustomRomSpec,
@@ -118,6 +128,55 @@ export default function App() {
   const [oauthError, setOauthError] = useState<string | null>(null);
   const popupRef = useRef<Window | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+
+  // In-app GitHub Releases auto-update state
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateSettings, setUpdateSettings] = useState<UpdateSettings>(() => loadUpdateSettings());
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [latestRelease, setLatestRelease] = useState<ReleaseInfo | null>(null);
+  const autoCheckDoneRef = useRef(false);
+
+  const handleChangeUpdateSettings = (next: UpdateSettings) => {
+    setUpdateSettings(next);
+    saveUpdateSettings(next);
+  };
+
+  const runUpdateCheck = useCallback(async (repoValue: string, silent = false) => {
+    if (!repoValue.trim()) return;
+    setCheckingUpdate(true);
+    if (!silent) setUpdateError(null);
+    try {
+      const info = await fetchLatestRelease(repoValue);
+      setLatestRelease(info);
+      setUpdateError(null);
+      const updated = {
+        ...loadUpdateSettings(),
+        repo: repoValue.trim(),
+        lastCheckedAt: new Date().toISOString(),
+      };
+      setUpdateSettings(updated);
+      saveUpdateSettings(updated);
+    } catch (err) {
+      if (!silent) {
+        setUpdateError(err instanceof Error ? err.message : '检查更新失败');
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (autoCheckDoneRef.current) return;
+    autoCheckDoneRef.current = true;
+    if (updateSettings.autoCheck && updateSettings.repo.trim()) {
+      void runUpdateCheck(updateSettings.repo, true);
+    }
+  }, [runUpdateCheck, updateSettings.autoCheck, updateSettings.repo]);
+
+  const hasAvailableUpdate = latestRelease
+    ? compareVersions(APP_VERSION, latestRelease.tagName) > 0
+    : false;
 
   useEffect(() => {
     try {
@@ -456,6 +515,24 @@ export default function App() {
         </div>
       </div>
 
+      {/* Update available banner (only shown when a newer GitHub Release exists) */}
+      {hasAvailableUpdate && latestRelease && (
+        <div className="bg-blue-50 border-b border-blue-200">
+          <div className="max-w-[1360px] mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-900">
+            <span>
+              发现新版本 <strong className="font-mono font-semibold">{latestRelease.tagName}</strong>（当前 {APP_VERSION}）
+            </span>
+            <button
+              type="button"
+              onClick={() => setUpdateModalOpen(true)}
+              className="font-medium text-blue-700 hover:text-blue-900 underline cursor-pointer whitespace-nowrap"
+            >
+              查看更新日志并下载
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Workspace */}
       <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 py-8">
         {tab === 'probe' && (
@@ -539,9 +616,30 @@ export default function App() {
       <footer className="border-t border-slate-200 bg-white mt-auto">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-500">
           <span>TreeForge — 仅生成设备树与 Vendor 配置骨架，不包含任何闭源驱动或可直接刷入的 ROM 镜像。</span>
-          <span className="font-mono tabular-nums">支持 Android 8.1 – {ANDROID_VERSIONS[0].label.replace('Android ', '')}</span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono tabular-nums">
+            <span>支持 Android 8.1 – {ANDROID_VERSIONS[0].label.replace('Android ', '')}</span>
+            <span aria-hidden="true" className="text-slate-300">·</span>
+            <button
+              type="button"
+              onClick={() => setUpdateModalOpen(true)}
+              className="text-slate-700 hover:text-blue-600 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {APP_VERSION} · {hasAvailableUpdate ? '有新版本' : '检查更新'}
+            </button>
+          </div>
         </div>
       </footer>
+
+      <UpdateModal
+        open={updateModalOpen}
+        onClose={() => setUpdateModalOpen(false)}
+        settings={updateSettings}
+        onChangeSettings={handleChangeUpdateSettings}
+        checking={checkingUpdate}
+        error={updateError}
+        release={latestRelease}
+        onCheckNow={() => runUpdateCheck(updateSettings.repo, false)}
+      />
     </div>
   );
 }

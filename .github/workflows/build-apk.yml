@@ -55,7 +55,19 @@ jobs:
           restore-keys: |
             gradle-${{ runner.os }}-
 
+      - name: Determine release version tag
+        id: release_tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+
       - name: Install project dependencies and build web bundle
+        env:
+          VITE_APP_VERSION: ${{ steps.release_tag.outputs.tag }}
         run: |
           if [ -f package-lock.json ]; then
             npm ci || npm install --legacy-peer-deps
