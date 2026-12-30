@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-apk-${{ github.ref }}
@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
@@ -89,10 +91,73 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Upload APK artifact
+      - name: Prepare release version, APK, and changelog
+        id: release_meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            RELEASE_TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          APK_NAME="TreeForge-${RELEASE_TAG}-debug.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "${APK_NAME}"
+
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+          if [ -n "${PREV_TAG}" ] && git rev-parse "${PREV_TAG}" >/dev/null 2>&1; then
+            RANGE="${PREV_TAG}..HEAD"
+            RANGE_LABEL="${PREV_TAG} → ${RELEASE_TAG}"
+          else
+            RANGE="-n 20"
+            RANGE_LABEL="最近提交（首次发布）"
+          fi
+
+          {
+            echo "# TreeForge ${RELEASE_TAG}"
+            echo ""
+            echo "- 构建时间：$(date -u '+%Y-%m-%d %H:%M UTC')"
+            echo "- 分支/提交：\`${GITHUB_REF_NAME}\` (\`${GITHUB_SHA:0:7}\`)"
+            echo "- 变更范围：${RANGE_LABEL}"
+            echo ""
+            echo "## 更新日志 (Changelog)"
+            echo ""
+            if [ "${RANGE}" = "-n 20" ]; then
+              git log -n 20 --pretty=format:"- %s (\`%h\`, %an)"
+            else
+              git log "${RANGE}" --pretty=format:"- %s (\`%h\`, %an)"
+            fi
+            echo ""
+            echo ""
+            echo "## 附件说明"
+            echo "- \`${APK_NAME}\`：调试签名安装包，下载后可直接在 Android 设备安装。"
+            echo "- \`CHANGELOG.md\`：本次发布完整变更记录。"
+          } > CHANGELOG.md
+
+          echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "apk=${APK_NAME}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload APK and changelog artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TreeForge-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: TreeForge-${{ steps.release_meta.outputs.tag }}
+          path: |
+            ${{ steps.release_meta.outputs.apk }}
+            CHANGELOG.md
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish APK and changelog to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release_meta.outputs.tag }}
+          APK_FILE: ${{ steps.release_meta.outputs.apk }}
+        run: |
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${APK_FILE}" CHANGELOG.md --clobber
+            gh release edit "${RELEASE_TAG}" --title "TreeForge ${RELEASE_TAG}" --notes-file CHANGELOG.md
+          else
+            gh release create "${RELEASE_TAG}" "${APK_FILE}" CHANGELOG.md \
+              --target "${GITHUB_SHA}" \
+              --title "TreeForge ${RELEASE_TAG}" \
+              --notes-file CHANGELOG.md \
+              --latest
+          fi
